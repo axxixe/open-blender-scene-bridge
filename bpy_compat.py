@@ -137,6 +137,8 @@ def set_multilayer_exr_format(img_settings: Any, color_depth: str = "32", exr_co
         img_settings.media_type = "MULTI_LAYER_IMAGE"
     else:
         img_settings.file_format = "OPEN_EXR_MULTILAYER"
+    if hasattr(img_settings, "use_exr_interleave"):
+        img_settings.use_exr_interleave = True
     if hasattr(img_settings, "color_depth"):
         img_settings.color_depth = str(color_depth)
     if hasattr(img_settings, "exr_codec"):

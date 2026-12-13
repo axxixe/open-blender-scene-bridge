@@ -274,7 +274,7 @@ def _make_fake_bpy(version=(5, 2, 3)) -> Any:
     cube = _new_obj("Cube", cube_m)
     root_col.objects.link(cube)
 
-    img_settings = type("ImgSet", (), {"media_type": "IMAGE", "file_format": "PNG", "color_depth": "8", "exr_codec": "NONE"})()
+    img_settings = type("ImgSet", (), {"media_type": "IMAGE", "file_format": "PNG", "use_exr_interleave": False, "color_depth": "8", "exr_codec": "NONE"})()
     render = type(
         "Render",
         (),
@@ -458,6 +458,8 @@ class TestOpenBlenderSceneBridge(unittest.TestCase):
                 self.assertEqual(st, 200)
                 self.assertTrue(r_ren["result"]["ok"])
                 self.assertEqual(bpy.context.scene.render.image_settings.media_type, "MULTI_LAYER_IMAGE")
+                self.assertTrue(bpy.context.scene.render.image_settings.use_exr_interleave)
+                self.assertIsNone(bpy.context.scene.compositing_node_group)
 
                 blend_out = str(Path(tmp) / "saved.blend")
                 st, r_exp = _rpc("export_file", {"filepath": blend_out, "format": "BLEND", "redirect_outputs_dir": str(Path(tmp) / "out")})

@@ -528,13 +528,13 @@ def handle_configure_and_render(bpy_mod: Any, params: Mapping[str, Any]) -> Dict
     vl.pass_cryptomatte_depth = 6
     ensure_view_layer_aov(vl, name="pipe_instance_id", aov_type="VALUE")
 
-    nt = get_compositor_node_tree(scene, bpy_mod=bpy_mod, create_if_missing=True)
+    nt = get_compositor_node_tree(scene, bpy_mod=bpy_mod, create_if_missing=False)
     if nt is not None:
-        fo = nt.nodes.get("Bridge_EXR_Out") or nt.nodes.new("CompositorNodeOutputFile")
-        fo.name = "Bridge_EXR_Out"
-        set_file_output_dir(fo, str(out_path))
-        if getattr(fo, "format", None) is not None:
-            set_multilayer_exr_format(fo.format, color_depth="32", exr_codec="ZIP")
+        fo = nt.nodes.get("Bridge_EXR_Out")
+        if fo is not None:
+            set_file_output_dir(fo, str(out_path))
+            if getattr(fo, "format", None) is not None:
+                set_multilayer_exr_format(fo.format, color_depth="32", exr_codec="ZIP")
 
     frames = [int(f) for f in (params.get("frames") or [scene.frame_current])]
     exr_files: List[str] = []
