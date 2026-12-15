@@ -34,10 +34,13 @@ class _Ops:
     def __init__(self, data):
         self.data, self.writes, self.opened, self.invoked = data, [], [], []
 
-    def save_as_mainfile(self, *a, filepath=""):
+    def save_as_mainfile(self, *a, filepath="", copy=False):
+        if filepath in getattr(self, "fail", ()):
+            raise RuntimeError("Cannot open file " + filepath + "@ for writing")
         self._fire("save_pre", filepath)
         self.writes.append(filepath)
-        self.data.filepath, self.data.is_dirty = filepath, False
+        if not copy:
+            self.data.filepath, self.data.is_dirty = filepath, False
         self._fire("save_post", filepath)
         return {"FINISHED"}
 
@@ -321,6 +324,46 @@ class WorkfileHooksTest(unittest.TestCase):
         self.wh._tick()
         self.wh._tick()
         self.assertEqual(self.tray.verbs().count("plan-open"), 1)
+
+    def test_save_copy_keeps_plan_and_records_nothing(self):
+        self.tray.replies.update({"plan-open": RETARGET})
+        self.load(filepath=V1)
+        self.bpy.ops.wm.save_as_mainfile(filepath="D:/elsewhere/copy.blend", copy=True)
+        self.assertEqual(self.wh.pending_target(), V3)
+        self.assertNotIn("saved", self.tray.verbs())
+
+    def test_failed_write_keeps_plan_and_reports(self):
+        self.tray.replies.update({"plan-open": RETARGET, "claim": {"ok": True, "target": V3}})
+        self.load(filepath=V1)
+        self.bpy.ops.wm.fail = {V3}
+        self.assertEqual(self.wh.save(), "")
+        self.assertEqual(self.wh.pending_target(), V3)
+        self.assertTrue(any("failed" in e for e in self.wh._S["errors"]))
+
+    def test_save_version_after_quarantine_allows_review(self):
+        self.tray.replies.update({"plan-open": RETARGET, "claim": {"ok": False, "error": "taken"},
+                                  "save-version": {"ok": True, "target": V2}, "freeze": {"ok": True, "target": V3}})
+        self.load(filepath=V1)
+        self.wh.save()
+        self.assertTrue(self.wh._S["fallback_used"])
+        self.wh.save_version()
+        self.assertTrue(self.wh.send_to_review()["ok"])
+
+    def test_autosave_thread_does_not_hide_saved_thread_from_freeze(self):
+        self.tray.replies.update({"plan-open": {"ok": True}})
+        self.load(filepath=V1)
+        self.wh.on_save_post(V1)
+        saved = self.wh._S["bg"]
+        self.wh._bg("autosave-place", "--scene", V1, "--src", "x")
+        self.assertIs(self.wh._S["bg"], saved)
+
+    def test_unregister_survives_keymap_removed_by_artist(self):
+        wh = self.load()
+        km = self.bpy.context.window_manager.keyconfigs.addon.keymaps[0]
+        km.keymap_items.remove = mock.Mock(side_effect=RuntimeError("removed"))
+        wh.unregister()
+        self.assertEqual(self.bpy.registered, [])
+        self.assertEqual(len(self.bpy.app.handlers.load_post), 0)
 
     # --- menu verbs -------------------------------------------------------------------------
 

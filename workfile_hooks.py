@@ -86,7 +86,8 @@ def _notify(msg):
 def _bg(verb, *args):
     """Fire-and-forget call after a save: Pipe is never in the save path."""
     t = threading.Thread(target=lambda: _status_from(wf(verb, *args)), daemon=True, name="pipe-wf-" + verb)
-    _S["bg"] = t
+    if verb == "saved":
+        _S["bg"] = t  # the one a freeze must wait for
     t.start()
     return t
 
@@ -142,7 +143,11 @@ def _claim(plan):
 
 
 def _save_as(path):
-    bpy.ops.wm.save_as_mainfile(filepath=path)
+    try:
+        bpy.ops.wm.save_as_mainfile(filepath=path)
+    except RuntimeError as exc:  # missing folder, locked file: Blender wrote nothing
+        _notify("save to " + path + " failed: " + str(exc))
+        return ""
     return path
 
 
@@ -161,7 +166,10 @@ def save():
     if not dest:
         _S["plan"] = plan  # nothing written; the next Ctrl+S tries the claim again
         return ""
-    return _save_as(dest)
+    if not _save_as(dest):
+        _S["plan"] = plan
+        return ""
+    return dest
 
 
 def save_version():
@@ -171,8 +179,10 @@ def save_version():
         return {"ok": bool(save()), "path": _current()}  # first save of a new family
     res = _status_from(wf("save-version", "--path", src, *_flags()))
     if res.get("ok") and res.get("target"):
-        _S["plan"] = None
-        _save_as(res["target"])
+        _S["plan"], _S["fallback_used"] = None, False
+        if not _save_as(res["target"]):
+            _S["plan"] = plan or None
+            return {"ok": False, "error": "save version did not write " + res["target"]}
     return res
 
 
@@ -230,6 +240,7 @@ def on_load_post(*_):
 def on_save_pre(filepath="", *_):
     plan = _S["plan"]
     dest = filepath or _current()
+    _S["pre_save"] = _current()  # the file the session had before this save
     if plan is None or not dest:
         return
     if _same(dest, plan["target"]):
@@ -239,15 +250,17 @@ def on_save_pre(filepath="", *_):
             _notify("this save writes " + dest + " but Pipe answered " + (got or "no target") + "; use Pipe > Save")
     elif _same(dest, _current()):
         _notify("saving over the opened version; Pipe > Save (Ctrl+S) writes " + plan["target"])
-    else:
-        _S["plan"] = None  # Save As elsewhere: the artist chose the path, drop the planned version
 
 
 @bpy.app.handlers.persistent
 def on_save_post(filepath="", *_):
     path = filepath or _current()
-    if path:
-        _bg("saved", "--path", path, *_flags())
+    if not path or not _same(path, _current()):
+        return  # Save Copy: the session stays on its file, nothing to record
+    plan = _S["plan"]
+    if plan is not None and not _same(path, plan["target"]) and not _same(path, _S.get("pre_save")):
+        _S["plan"] = None  # Save As elsewhere: the artist chose the path, drop the planned version
+    _bg("saved", "--path", path, *_flags())
 
 
 def _own_autosaves():
@@ -264,10 +277,13 @@ def _own_autosaves():
         if not d or os.path.normcase(os.path.normpath(d)) in seen or not os.path.isdir(d):
             continue
         seen.add(os.path.normcase(os.path.normpath(d)))
-        for e in os.scandir(d):
-            n = e.name.lower()
-            if e.is_file() and (n == pid + "_autosave.blend" or n.endswith("_" + pid + "_autosave.blend")):
-                yield e.path, e.stat().st_mtime
+        try:
+            for e in os.scandir(d):
+                n = e.name.lower()
+                if e.is_file() and (n == pid + "_autosave.blend" or n.endswith("_" + pid + "_autosave.blend")):
+                    yield e.path, e.stat().st_mtime
+        except OSError:
+            continue  # a file moved or locked mid-scan: the next scan sees it
 
 
 def autosave_scan(now=None):
@@ -290,7 +306,10 @@ def _tick():
     now = time.time()
     if now - _S["last_scan"] >= AUTOSAVE_SCAN_S:
         _S["last_scan"] = now
-        autosave_scan(now)
+        try:
+            autosave_scan(now)
+        except Exception as exc:  # an exception would unregister this timer for good
+            _notify("autosave scan: " + str(exc))
     with _LOCK:
         errors, _S["errors"] = _S["errors"], []
     if errors and not bpy.app.background:
@@ -439,9 +458,9 @@ def register():
     kc = bpy.context.window_manager.keyconfigs.addon if not bpy.app.background else None
     if kc is not None:
         km = kc.keymaps.new(name="Window", space_type="EMPTY")
-        mac = sys.platform == "darwin"  # addon keymap items win over Blender's own Ctrl+S / Cmd+S
-        kmi = km.keymap_items.new("pipe.save", "S", "PRESS", ctrl=not mac, oskey=mac)
-        _S["keymaps"].append((km, kmi))
+        mods = [{"ctrl": True}] + ([{"oskey": True}] if sys.platform == "darwin" else [])  # macOS binds both
+        for m in mods:  # addon keymap items win over Blender's own Ctrl+S / Cmd+S
+            _S["keymaps"].append((km, km.keymap_items.new("pipe.save", "S", "PRESS", **m)))
     _S["installed"] = True
     try:
         path = bpy.data.filepath  # restricted while startup scripts register: load_post follows
@@ -461,10 +480,16 @@ def unregister():
     if bpy.app.timers.is_registered(_tick):
         bpy.app.timers.unregister(_tick)
     for km, kmi in _S["keymaps"]:
-        km.keymap_items.remove(kmi)
+        try:
+            km.keymap_items.remove(kmi)
+        except (RuntimeError, ReferenceError, ValueError):
+            pass  # the artist already removed or reset it
     _S["keymaps"] = []
-    bpy.types.TOPBAR_MT_file.remove(_draw_file_hint)
-    bpy.types.TOPBAR_MT_editor_menus.remove(_draw_topbar)
+    for menu, fn in ((bpy.types.TOPBAR_MT_file, _draw_file_hint), (bpy.types.TOPBAR_MT_editor_menus, _draw_topbar)):
+        try:
+            menu.remove(fn)
+        except (RuntimeError, ValueError):
+            pass
     _drop_handlers()
     for cls in reversed(_S["classes"]):
         bpy.utils.unregister_class(cls)
