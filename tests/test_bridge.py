@@ -23,7 +23,7 @@ import bpy_compat  # noqa: E402
 from bridge_server import BlenderSceneBridgeServer, OWNER_DEFAULT_PORT  # noqa: E402
 from scene_handlers import BRIDGE_VERBS, dispatch_verb  # noqa: E402
 
-LOCAL_MODULES = frozenset({"bpy_compat", "scene_handlers", "bridge_server"})
+LOCAL_MODULES = frozenset({"bpy_compat", "scene_handlers", "bridge_server", "workfile_hooks"})
 ALLOWED_EXTERNAL = frozenset({"bpy", "mathutils"})
 STDLIB_NAMES = set(getattr(sys, "stdlib_module_names", ())) | LOCAL_MODULES | ALLOWED_EXTERNAL
 
